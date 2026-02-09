@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Zee Bangla</title>
+    <link rel="icon" type="image/png" href="https://upload.wikimedia.org/wikipedia/en/2/23/Zee_Bangla_logo.svg">
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <style>
+        /* Fullscreen Reset */
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #000;
+            overflow: hidden;
+        }
+
+        /* Container for the player */
+        #player-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        /* The Video Element */
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            outline: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="player-container">
+        <video id="video" autoplay playsinline></video>
+    </div>
+
+    <script>
+        // Data Sources
+        const playlistUrls = [
+            "https://raw.githubusercontent.com/IPTVFlixBD/Fancode-BD/refs/heads/main/playlist.m3u",
+            "https://raw.githubusercontent.com/biostartvworld/playlist/refs/heads/main/playlist.m3u",
+            "https://raw.githubusercontent.com/sm-monirulislam/RoarZone-Auto-Update-playlist/refs/heads/main/RoarZone.m3u"
+        ];
+
+        const video = document.getElementById("video");
+        let hls = null;
+
+        // Global Interaction Listener (to unmute if it starts muted)
+        function enableSound() {
+            if (video.muted) {
+                video.muted = false;
+                video.volume = 1.0;
+            }
+            if (video.paused) {
+                video.play().catch(e => {});
+            }
+        }
+        document.addEventListener('click', enableSound);
+        document.addEventListener('touchstart', enableSound);
+        document.addEventListener('keydown', enableSound);
+
+        function parseM3U(txt) {
+            const channels = [];
+            const lines = txt.split(/\r?\n/);
+            lines.forEach((l, i) => {
+                if (l.startsWith("#EXTINF")) {
+                    const name = l.split(",").pop().trim();
+                    const stream = (lines[i + 1] || "").trim();
+                    if (stream.startsWith("http")) {
+                        channels.push({ name, stream });
+                    }
+                }
+            });
+            return channels;
+        }
+
+        async function init() {
+            try {
+                const responses = await Promise.all(
+                    playlistUrls.map(u => fetch(u).then(r => r.text()).catch(e => ""))
+                );
+
+                let allChannels = [];
+                responses.forEach(txt => {
+                    if(txt) allChannels = allChannels.concat(parseM3U(txt));
+                });
+
+                const targetChannel = allChannels.find(c => {
+                    const n = c.name.toLowerCase();
+                    return n.includes("zee bangla") && !n.includes("cinema"); 
+                }) || allChannels.find(c => c.name.toLowerCase().includes("zee bangla"));
+
+                if (targetChannel) {
+                    playChannel(targetChannel);
+                } else {
+                    console.log("Channel not found");
+                }
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        function playChannel(channel) {
+            console.log("Found:", channel.name);
+
+            if (Hls.isSupported()) {
+                if (hls) hls.destroy();
+                hls = new Hls({ enableWorker: true, lowLatencyMode: true });
+                hls.loadSource(channel.stream);
+                hls.attachMedia(video);
+                hls.on(Hls.Events.MANIFEST_PARSED, function() {
+                    // --- Resolution Logic Start ---
+                    if (hls.levels && hls.levels.length > 0) {
+                        // 1. Try to find exactly 1080p (height=1080)
+                        let targetIndex = hls.levels.findIndex(l => l.height === 1080);
+                        
+                        // 2. If 1080p is not available, find the highest resolution
+                        if (targetIndex === -1) {
+                            targetIndex = hls.levels.reduce((bestIdx, lvl, idx, arr) => {
+                                return lvl.height > arr[bestIdx].height ? idx : bestIdx;
+                            }, 0);
+                        }
+
+                        // 3. Force the player to this level
+                        if (targetIndex !== -1) {
+                            hls.currentLevel = targetIndex;
+                            console.log("Resolution locked to:", hls.levels[targetIndex].height + "p");
+                        }
+                    }
+                    // --- Resolution Logic End ---
+
+                    attemptPlay();
+                });
+                hls.on(Hls.Events.ERROR, function (event, data) {
+                    if (data.fatal) {
+                         switch (data.type) {
+                            case Hls.ErrorTypes.NETWORK_ERROR:
+                                hls.startLoad();
+                                break;
+                            case Hls.ErrorTypes.MEDIA_ERROR:
+                                hls.recoverMediaError();
+                                break;
+                            default:
+                                hls.destroy();
+                                break;
+                        }
+                    }
+                });
+            } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+                video.src = channel.stream;
+                video.addEventListener('loadedmetadata', function() {
+                    attemptPlay();
+                });
+            }
+        }
+
+        function attemptPlay() {
+            // 1. Try to play with sound
+            video.muted = false;
+            video.volume = 1.0;
+            
+            var playPromise = video.play();
+
+            if (playPromise !== undefined) {
+                playPromise.then(_ => {
+                    // Success: Playing with sound
+                })
+                .catch(error => {
+                    // 2. Failed (Browser Blocked Sound). 
+                    // Fallback: Mute and Play immediately so video starts.
+                    console.log("Sound autoplay blocked. Switching to muted.");
+                    video.muted = true;
+                    video.play();
+                });
+            }
+        }
+
+        init();
+    </script>
+</body>
+</html>
