@@ -41,6 +41,7 @@
 <body>
 
     <div id="player-container">
+        <!-- Removed 'controls' attribute. Video will fill the container by default -->
         <video id="video" autoplay playsinline></video>
     </div>
 
@@ -55,16 +56,29 @@
         const video = document.getElementById("video");
         let hls = null;
 
-        // Global Interaction Listener (to unmute if it starts muted)
+        // Global Interaction Listener (to unmute and trigger full screen)
         function enableSound() {
             if (video.muted) {
                 video.muted = false;
                 video.volume = 1.0;
             }
             if (video.paused) {
-                video.play().catch(e => {});
+                video.play().catch(e => console.log("Click play blocked:", e));
+            }
+            
+            // Trigger true Fullscreen on user interaction
+            const el = document.documentElement;
+            if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+                if (el.requestFullscreen) {
+                    el.requestFullscreen().catch(e => console.log("Fullscreen blocked:", e));
+                } else if (el.webkitRequestFullscreen) { /* Safari / Older WebOS */
+                    el.webkitRequestFullscreen();
+                } else if (el.msRequestFullscreen) { /* IE11 */
+                    el.msRequestFullscreen();
+                }
             }
         }
+        
         document.addEventListener('click', enableSound);
         document.addEventListener('touchstart', enableSound);
         document.addEventListener('keydown', enableSound);
@@ -113,34 +127,34 @@
         function playChannel(channel) {
             console.log("Found:", channel.name);
 
-            if (Hls.isSupported()) {
+            // 1. Detect Smart TVs (LG WebOS, Tizen, etc.) and Apple Devices
+            const isSmartTV = /SmartTV|Web0S|Tizen|NetCast/i.test(navigator.userAgent);
+            const isAppleDevice = /iPad|iPhone|iPod|Mac/i.test(navigator.userAgent);
+            const canPlayNative = video.canPlayType('application/vnd.apple.mpegurl');
+
+            // 2. Prioritize Native Playback for TVs to prevent black screens
+            if (canPlayNative && (isSmartTV || isAppleDevice)) {
+                console.log("Using Native HLS Playback (Optimized for TV/Apple)");
+                video.src = channel.stream;
+                video.addEventListener('loadedmetadata', attemptPlay);
+            } 
+            // 3. Fallback to hls.js for PC Browsers (Chrome, Firefox, Edge)
+            else if (Hls.isSupported()) {
+                console.log("Using hls.js (Optimized for PC)");
                 if (hls) hls.destroy();
-                hls = new Hls({ enableWorker: true, lowLatencyMode: true });
+                hls = new Hls({ 
+                    enableWorker: true, 
+                    lowLatencyMode: true 
+                });
                 hls.loadSource(channel.stream);
                 hls.attachMedia(video);
+                
                 hls.on(Hls.Events.MANIFEST_PARSED, function() {
-                    // --- Resolution Logic Start ---
-                    if (hls.levels && hls.levels.length > 0) {
-                        // 1. Try to find exactly 1080p (height=1080)
-                        let targetIndex = hls.levels.findIndex(l => l.height === 1080);
-                        
-                        // 2. If 1080p is not available, find the highest resolution
-                        if (targetIndex === -1) {
-                            targetIndex = hls.levels.reduce((bestIdx, lvl, idx, arr) => {
-                                return lvl.height > arr[bestIdx].height ? idx : bestIdx;
-                            }, 0);
-                        }
-
-                        // 3. Force the player to this level
-                        if (targetIndex !== -1) {
-                            hls.currentLevel = targetIndex;
-                            console.log("Resolution locked to:", hls.levels[targetIndex].height + "p");
-                        }
-                    }
-                    // --- Resolution Logic End ---
-
+                    // Removed forced resolution lock. Adaptive Bitrate (ABR) is safer 
+                    // for preventing hardware decoder crashes on varied devices.
                     attemptPlay();
                 });
+
                 hls.on(Hls.Events.ERROR, function (event, data) {
                     if (data.fatal) {
                          switch (data.type) {
@@ -156,31 +170,34 @@
                         }
                     }
                 });
-            } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            } 
+            // 4. Ultimate fallback
+            else if (canPlayNative) {
                 video.src = channel.stream;
-                video.addEventListener('loadedmetadata', function() {
-                    attemptPlay();
-                });
+                video.addEventListener('loadedmetadata', attemptPlay);
+            } else {
+                console.error("HLS is not supported on this browser.");
             }
         }
 
         function attemptPlay() {
-            // 1. Try to play with sound
             video.muted = false;
             video.volume = 1.0;
             
-            var playPromise = video.play();
+            const playPromise = video.play();
 
             if (playPromise !== undefined) {
                 playPromise.then(_ => {
-                    // Success: Playing with sound
+                    console.log("Playing successfully with sound.");
                 })
                 .catch(error => {
-                    // 2. Failed (Browser Blocked Sound). 
-                    // Fallback: Mute and Play immediately so video starts.
                     console.log("Sound autoplay blocked. Switching to muted.");
                     video.muted = true;
-                    video.play();
+                    video.play().catch(e => {
+                         console.log("Autoplay completely blocked. Waiting for user input.");
+                         // Since controls are removed, tapping/clicking anywhere on the screen
+                         // will trigger the global 'enableSound' listener to start playback.
+                    });
                 });
             }
         }
